@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>C Memory Visualizer</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;margin:auto;padding:16px;max-width:720px}
+h1{font-size:1.3rem}
+textarea{width:100%;height:140px;background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:8px;padding:10px;font-family:monospace;font-size:15px;box-sizing:border-box}
+button{background:#3b82f6;color:#fff;border:0;border-radius:8px;padding:10px 14px;font-size:15px;margin:8px 6px 8px 0}
+button.alt{background:#475569}
+#code div{font-family:monospace;padding:4px 8px;border-radius:4px}
+#code .on{background:#facc15;color:#000}
+#code .done{color:#64748b}
+.card{background:#1e293b;border:1px solid #334155;border-radius:8px;padding:10px;margin:8px 0;font-family:monospace}
+.addr{color:#94a3b8;font-size:12px}
+.val{font-size:20px;color:#4ade80}
+.ptr{color:#38bdf8;font-size:13px}
+#msg{background:#1e3a5f;border-radius:8px;padding:10px;min-height:40px}
+#msg.err{background:#7f1d1d}
+</style>
+</head>
+<body>
+<h1>🧠 C Memory Visualizer</h1>
+<textarea id="src">int x = 5;
+int *p = &x;
+*p = 10;
+x = x + 1;</textarea>
+<div>
+  <button onclick="load()">Load / Reset</button>
+  <button onclick="step()">Next Step ▶</button>
+  <button class="alt" onclick="runAll()">Run All</button>
+</div>
+<h3>Code</h3><div id="code"></div>
+<h3>Samjhaoo</h3><div id="msg"></div>
+<h3>Memory</h3><div id="mem"></div>
+
+<script>
+let lines = [], pc = 0, mem = [], nextAddr = 0x1000;
+
+function esc(s){ return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function hex(n){ return '0x' + n.toString(16); }
+
+function load(){
+  lines = document.getElementById('src').value.split('\n')
+    .map(l => l.replace(/\/\/.*$/,'').trim().replace(/;$/,''))
+    .filter(l => l.length);
+  pc = 0; mem = []; nextAddr = 0x1000;
+  render('Start karne ke liye "Next Step" dabao.');
+}
+
+function find(n){
+  const v = mem.find(m => m.name === n);
+  if(!v) throw new Error('Variable "' + n + '" pehle declare nahi hua.');
+  return v;
+}
+function byAddr(a){
+  const v = mem.find(m => m.addr === a);
+  if(!v) throw new Error(hex(a) + ' address par koi variable nahi hai. Ye galat pointer hai!');
+  return v;
+}
+function deref(n){
+  const p = find(n);
+  if(p.type !== 'int*') throw new Error(n + ' pointer nahi hai, uspar * nahi laga sakte.');
+  if(p.value === null) throw new Error(n + ' me abhi koi address nahi hai (wild pointer). Crash ho jata!');
+  return byAddr(p.value);
+}
+function ev(e){
+  e = e.trim();
+  let m = e.match(/^&\s*(\w+)$/);
+  if(m) return find(m[1]).addr;
+  e = e.replace(/(^|[+\-*(]\s*)\*\s*([A-Za-z_]\w*)/g, (_, pre, n) => pre + deref(n).value);
+  e = e.replace(/[A-Za-z_]\w*/g, n => {
+    const v = find(n);
+    if(v.value === null) throw new Error(n + ' me abhi koi value nahi hai (garbage value)!');
+    return v.value;
+  });
+  if(!/^[\d\s+\-*()]+$/.test(e)) throw new Error('Ye expression abhi support nahi hai: ' + e);
+  return Function('"use strict";return (' + e + ')')();
+}
+
+function step(){
+  if(pc >= lines.length){ render('Program khatam ho gaya. 🎉'); return false; }
+  const l = lines[pc]; let say = '', m;
+  try {
+    if(m = l.match(/^int\s*\*\s*(\w+)(?:\s*=\s*(.+))?$/)){
+      const val = m[2] ? ev(m[2]) : null;
+      mem.push({name:m[1], type:'int*', addr:nextAddr, value:val}); nextAddr += 8;
+      say = 'Memory me pointer "' + m[1] + '" bana (8 byte). ' +
+        (val !== null ? 'Isme address ' + hex(val) + ' store hua, yaani ye us variable ko "point" karta hai.' : 'Abhi isme koi address nahi hai.');
+    } else if(m = l.match(/^int\s+(\w+)(?:\s*=\s*(.+))?$/)){
+      const val = m[2] ? ev(m[2]) : null;
+      mem.push({name:m[1], type:'int', addr:nextAddr, value:val}); nextAddr += 4;
+      say = 'Memory me int variable "' + m[1] + '" bana (4 byte). ' +
+        (val !== null ? 'Value ' + val + ' rakhi gayi.' : 'Abhi isme garbage value hai, kuch bhi ho sakta hai.');
+    } else if(m = l.match(/^\*\s*(\w+)\s*=\s*(.+)$/)){
+      const target = deref(m[1]); const val = ev(m[2]);
+      target.value = val;
+      say = m[1] + ' ke address par jaake "' + target.name + '" ki value ' + val + ' kar di. Pointer se asli variable badal gaya!';
+    } else if(m = l.match(/^(\w+)\s*=\s*(.+)$/)){
+      const v = find(m[1]); const val = ev(m[2]);
+      v.value = val;
+      say = '"' + v.name + '" ki nayi value ' + (v.type === 'int*' ? hex(val) : val) + ' ho gayi.';
+    } else {
+      throw new Error('Ye line abhi support nahi hai: ' + l);
+    }
+    pc++;
+    render(say);
+    return true;
+  } catch(err){
+    render('❌ ' + err.message, true);
+    return false;
+  }
+}
+
+function runAll(){ while(pc < lines.length && step()); }
+
+function render(msg, isErr){
+  document.getElementById('code').innerHTML = lines.map((l, i) =>
+    '<div class="' + (i === pc ? 'on' : i < pc ? 'done' : '') + '">' + esc(l) + ';</div>').join('');
+  const box = document.getElementById('msg');
+  box.textContent = msg; box.className = isErr ? 'err' : '';
+  document.getElementById('mem').innerHTML = mem.length ? mem.map(v => {
+    let shown = v.value === null ? '?' : (v.type === 'int*' ? hex(v.value) : v.value);
+    let extra = '';
+    if(v.type === 'int*' && v.value !== null){
+      const t = mem.find(x => x.addr === v.value);
+      extra = '<div class="ptr">→ points to ' + (t ? esc(t.name) : 'kuch nahi (galat address)') + '</div>';
+    }
+    return '<div class="card"><b>' + esc(v.type) + ' ' + esc(v.name) + '</b>' +
+      '<div class="addr">address: ' + hex(v.addr) + '</div>' +
+      '<div class="val">' + shown + '</div>' + extra + '</div>';
+  }).join('') : '<div class="addr">Abhi memory khali hai.</div>';
+}
+
+load();
+</script>
+</body>
+</html>
